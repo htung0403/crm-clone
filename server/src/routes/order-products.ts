@@ -1,0 +1,551 @@
+import { Router } from 'express';
+import { supabaseAdmin } from '../config/supabase.js';
+import { authenticate, AuthenticatedRequest } from '../middleware/auth.js';
+import { ApiError } from '../middleware/errorHandler.js';
+import { checkAndCompleteOrder } from '../utils/orderHelper.js';
+import { fireWebhook } from '../utils/webhookNotifier.js';
+
+const router = Router();
+
+// Get order product by QR code
+router.get('/code/:code', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { code } = req.params;
+
+        const { data: product, error } = await supabaseAdmin
+            .from('order_products')
+            .select(`
+                *,
+                order:orders(id, order_code, status, customer:customers(id, name, phone)),
+                services:order_product_services(
+                    *,
+                    service:services(id, name, image),
+                    package:packages(id, name),
+                    technician:users!order_product_services_technician_id_fkey(id, name, avatar)
+                )
+            `)
+            .eq('product_code', code)
+            .single();
+
+        if (error || !product) {
+            throw new ApiError('Không tìm thấy sản phẩm', 404);
+        }
+
+        res.json({
+            status: 'success',
+            data: product
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Get order product by ID
+router.get('/:id', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { id } = req.params;
+
+        const { data: product, error } = await supabaseAdmin
+            .from('order_products')
+            .select(`
+                *,
+                order:orders(id, order_code, status, customer:customers(id, name, phone)),
+                services:order_product_services(
+                    *,
+                    service:services(id, name, image),
+                    package:packages(id, name),
+                    technician:users!order_product_services_technician_id_fkey(id, name, avatar)
+                )
+            `)
+            .eq('id', id)
+            .single();
+
+        if (error || !product) {
+            throw new ApiError('Không tìm thấy sản phẩm', 404);
+        }
+
+        res.json({
+            status: 'success',
+            data: product
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Update order product status
+router.patch('/:id/status', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
+
+        const validStatuses = [
+            'pending', 'processing', 'completed', 'delivered', 'cancelled',
+            'step1', 'step2', 'step3', 'step4', 'step5'
+        ];
+        if (!validStatuses.includes(status)) {
+            throw new ApiError('Trạng thái không hợp lệ', 400);
+        }
+
+        const updateData: any = {
+            status,
+            updated_at: new Date().toISOString()
+        };
+
+        if (status === 'completed') {
+            updateData.completed_at = new Date().toISOString();
+        } else if (status === 'delivered') {
+            updateData.delivered_at = new Date().toISOString();
+        }
+
+        const { data: product, error } = await supabaseAdmin
+            .from('order_products')
+            .update(updateData)
+            .eq('id', id)
+            .select()
+            .single();
+
+        if (error) {
+            throw new ApiError('Không thể cập nhật trạng thái', 500);
+        }
+
+        res.json({
+            status: 'success',
+            data: product,
+            message: 'Đã cập nhật trạng thái sản phẩm'
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// =====================================================
+// ORDER PRODUCT SERVICES ROUTES
+// =====================================================
+
+// Assign technician(s) to a service
+router.patch('/services/:serviceId/assign', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { serviceId } = req.params;
+        const { technician_id, assignments } = req.body;
+        const userId = req.user?.id;
+
+        // Backward compatibility or new array format
+        // assignments: [{ technician_id, commission }]
+        let techAssignments: { technician_id: string; commission?: number }[] = [];
+
+        if (assignments && Array.isArray(assignments) && assignments.length > 0) {
+            techAssignments = assignments;
+        } else if (technician_id) {
+            techAssignments = [{ technician_id, commission: 0 }];
+        } else {
+            throw new ApiError('Vui lòng chọn kỹ thuật viên', 400);
+        }
+
+        const primaryTechId = techAssignments[0].technician_id;
+
+        // Update main service record
+        const { data: service, error } = await supabaseAdmin
+            .from('order_product_services')
+            .update({
+                technician_id: primaryTechId,
+                status: 'assigned',
+                assigned_at: new Date().toISOString()
+            })
+            .eq('id', serviceId)
+            .select('*, technician:users!order_product_services_technician_id_fkey(id, name)')
+            .single();
+
+        if (error) {
+            throw new ApiError('Không thể phân công kỹ thuật viên', 500);
+        }
+
+        // Handle junction table
+        // 1. Delete existing
+        await supabaseAdmin.from('order_product_service_technicians').delete().eq('order_product_service_id', serviceId);
+
+        // 2. Insert new
+        const junctionRows = techAssignments.map(t => ({
+            order_product_service_id: serviceId,
+            technician_id: t.technician_id,
+            commission: t.commission || 0,
+            assigned_by: userId,
+            assigned_at: new Date().toISOString(),
+            status: 'assigned'
+        }));
+
+        const { error: junctionError } = await supabaseAdmin.from('order_product_service_technicians').insert(junctionRows);
+        if (junctionError) {
+            console.error('Error inserting order_product_service_technicians:', junctionError);
+        }
+
+        res.json({
+            status: 'success',
+            data: service,
+            message: 'Đã phân công kỹ thuật viên'
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Start service
+router.patch('/services/:serviceId/start', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { serviceId } = req.params;
+
+        const { data: service, error } = await supabaseAdmin
+            .from('order_product_services')
+            .update({
+                status: 'in_progress',
+                started_at: new Date().toISOString()
+            })
+            .eq('id', serviceId)
+            .select()
+            .single();
+
+        if (error) {
+            throw new ApiError('Không thể bắt đầu dịch vụ', 500);
+        }
+
+        // Update order_product status to processing if pending
+        if (service.order_product_id) {
+            await supabaseAdmin
+                .from('order_products')
+                .update({ status: 'processing' })
+                .eq('id', service.order_product_id)
+                .eq('status', 'pending');
+
+            // Also update parent order status to 'in_progress' if it's not already
+            const { data: op } = await supabaseAdmin
+                .from('order_products')
+                .select('order_id, order:orders(status)')
+                .eq('id', service.order_product_id)
+                .single();
+
+            if (op && op.order_id) {
+                const orderData = Array.isArray(op.order) ? op.order[0] : op.order;
+                if (orderData?.status !== 'in_progress' && orderData?.status !== 'completed' && orderData?.status !== 'cancelled') {
+                    await supabaseAdmin
+                        .from('orders')
+                        .update({ status: 'in_progress' })
+                        .eq('id', op.order_id);
+                }
+            }
+        }
+
+        res.json({
+            status: 'success',
+            data: service,
+            message: 'Đã bắt đầu dịch vụ'
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Complete service
+router.patch('/services/:serviceId/complete', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { serviceId } = req.params;
+        const { notes } = req.body;
+
+        const { data: service, error } = await supabaseAdmin
+            .from('order_product_services')
+            .update({
+                status: 'completed',
+                completed_at: new Date().toISOString(),
+                notes: notes || null
+            })
+            .eq('id', serviceId)
+            .select()
+            .single();
+
+        if (error) {
+            throw new ApiError('Không thể hoàn thành dịch vụ', 500);
+        }
+
+        // Check if all services for this product are completed
+        const { data: allServices } = await supabaseAdmin
+            .from('order_product_services')
+            .select('status')
+            .eq('order_product_id', service.order_product_id);
+
+        const allCompleted = allServices?.every(s => s.status === 'completed' || s.status === 'cancelled');
+
+        // If all services completed, update product status and check parent order
+        if (allCompleted) {
+            await supabaseAdmin
+                .from('order_products')
+                .update({
+                    status: 'completed',
+                    completed_at: new Date().toISOString()
+                })
+                .eq('id', service.order_product_id);
+
+            // Check if parent order can be completed
+            const { data: op } = await supabaseAdmin
+                .from('order_products')
+                .select('order_id')
+                .eq('id', service.order_product_id)
+                .single();
+
+            if (op && op.order_id) {
+                await checkAndCompleteOrder(op.order_id);
+            }
+        }
+
+        res.json({
+            status: 'success',
+            data: service,
+            message: 'Đã hoàn thành dịch vụ',
+            allServicesCompleted: allCompleted
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Get product status summary with unified timeline
+router.get('/:id/status-summary', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { id } = req.params;
+
+        // Get product with all services and their steps
+        const { data: product, error: productError } = await supabaseAdmin
+            .from('order_products')
+            .select(`
+                id,
+                name,
+                product_code,
+                completion_percentage,
+                overall_status,
+                total_workflow_steps,
+                completed_workflow_steps,
+                earliest_started_at,
+                latest_completed_at,
+                product_total_duration_minutes,
+                product_estimated_duration_minutes,
+                services:order_product_services(
+                    id,
+                    item_name,
+                    status,
+                    started_at,
+                    completed_at,
+                    service:services(id, name),
+                    steps:order_item_steps(
+                        id,
+                        step_order,
+                        step_name,
+                        status,
+                        department:departments(id, name),
+                        technician:users!order_item_steps_technician_id_fkey(id, name),
+                        estimated_duration,
+                        started_at,
+                        completed_at,
+                        notes
+                    )
+                )
+            `)
+            .eq('id', id)
+            .single();
+
+        if (productError || !product) {
+            throw new ApiError('Không tìm thấy sản phẩm', 404);
+        }
+
+        // Build services array with completion percentage
+        const services = (product.services || []).map((service: any) => {
+            const steps = service.steps || [];
+            const totalSteps = steps.length;
+            const completedSteps = steps.filter((s: any) =>
+                s.status === 'completed' || s.status === 'skipped'
+            ).length;
+            const serviceCompletionPct = totalSteps > 0
+                ? Math.round((completedSteps * 100) / totalSteps)
+                : 0;
+
+            return {
+                id: service.id,
+                name: service.item_name,
+                status: service.status,
+                completion_percentage: serviceCompletionPct,
+                started_at: service.started_at,
+                completed_at: service.completed_at,
+                steps: steps.sort((a: any, b: any) => a.step_order - b.step_order)
+            };
+        });
+
+        // Build unified timeline (all steps from all services, sorted chronologically)
+        const allSteps: any[] = [];
+        (product.services || []).forEach((service: any) => {
+            (service.steps || []).forEach((step: any) => {
+                allSteps.push({
+                    step_id: step.id,
+                    step_order: step.step_order,
+                    step_name: step.step_name,
+                    service_id: service.id,
+                    service_name: service.item_name,
+                    department_id: step.department?.id,
+                    department_name: step.department?.name,
+                    technician_id: step.technician?.id,
+                    technician_name: step.technician?.name,
+                    status: step.status,
+                    estimated_duration: step.estimated_duration,
+                    started_at: step.started_at,
+                    completed_at: step.completed_at,
+                    notes: step.notes
+                });
+            });
+        });
+
+        // Sort timeline by step_order, then by started_at if available
+        allSteps.sort((a, b) => {
+            if (a.step_order !== b.step_order) {
+                return a.step_order - b.step_order;
+            }
+            if (a.started_at && b.started_at) {
+                return new Date(a.started_at).getTime() - new Date(b.started_at).getTime();
+            }
+            return 0;
+        });
+
+        res.json({
+            status: 'success',
+            data: {
+                product_id: product.id,
+                product_name: product.name,
+                product_code: product.product_code,
+                completion_percentage: product.completion_percentage || 0,
+                overall_status: product.overall_status || 'pending',
+                total_steps: product.total_workflow_steps || 0,
+                completed_steps: product.completed_workflow_steps || 0,
+                earliest_started_at: product.earliest_started_at,
+                latest_completed_at: product.latest_completed_at,
+                total_duration_minutes: product.product_total_duration_minutes,
+                estimated_duration_minutes: product.product_estimated_duration_minutes,
+                services,
+                timeline: allSteps
+            }
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Recalculate product status manually
+router.post('/:id/recalculate-status', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { id } = req.params;
+
+        // Trigger recalculation by updating a dummy field (triggers will fire)
+        const { data: product, error } = await supabaseAdmin
+            .from('order_products')
+            .update({ updated_at: new Date().toISOString() })
+            .eq('id', id)
+            .select()
+            .single();
+
+        if (error) {
+            throw new ApiError('Không thể tính toán lại trạng thái', 500);
+        }
+
+        // Fetch updated product with calculated fields
+        const { data: updatedProduct } = await supabaseAdmin
+            .from('order_products')
+            .select('completion_percentage, overall_status, total_workflow_steps, completed_workflow_steps')
+            .eq('id', id)
+            .single();
+
+        res.json({
+            status: 'success',
+            data: updatedProduct,
+            message: 'Đã tính toán lại trạng thái sản phẩm'
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Update after-sale data for product
+router.patch('/:id/after-sale-data', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { id } = req.params;
+        const { 
+            completion_photos, packaging_photos, delivery_code, delivery_carrier, delivery_type, 
+            stage, due_at, sales_step_data,
+            care_warranty_flow, care_warranty_stage
+        } = req.body;
+        const userId = req.user?.id;
+
+        const updatePayload: any = { updated_at: new Date().toISOString() };
+        if (completion_photos !== undefined) updatePayload.completion_photos = Array.isArray(completion_photos) ? completion_photos : [];
+        if (packaging_photos !== undefined) updatePayload.packaging_photos = Array.isArray(packaging_photos) ? packaging_photos : [];
+        if (delivery_code !== undefined) updatePayload.delivery_code = delivery_code;
+        if (delivery_carrier !== undefined) updatePayload.delivery_carrier = delivery_carrier;
+        if (delivery_type !== undefined) updatePayload.delivery_type = delivery_type;
+        if (stage !== undefined) updatePayload.after_sale_stage = stage;
+        if (due_at !== undefined) updatePayload.due_at = due_at ? new Date(due_at).toISOString() : null;
+        if (sales_step_data !== undefined) updatePayload.sales_step_data = sales_step_data;
+        if (care_warranty_flow !== undefined) updatePayload.care_warranty_flow = care_warranty_flow;
+        if (care_warranty_stage !== undefined) updatePayload.care_warranty_stage = care_warranty_stage;
+
+        // Get old stage first (for log)
+        const { data: currentItem } = await supabaseAdmin.from('order_products').select('after_sale_stage, order_id').eq('id', id).single();
+        const oldStage = currentItem?.after_sale_stage || 'after1';
+
+        const { data: product, error } = await supabaseAdmin
+            .from('order_products')
+            .update(updatePayload)
+            .eq('id', id)
+            .select()
+            .single();
+
+        if (error) {
+            throw new ApiError('Không thể cập nhật thông tin after-sale', 500);
+        }
+
+        // 🔔 WH1: Fire webhook — Lưu thông tin nhận đồ (khi sales_step_data được cập nhật)
+        if (sales_step_data !== undefined) {
+            // Lấy thông tin order để bắn webhook
+            const { data: orderInfo } = await supabaseAdmin
+                .from('orders')
+                .select('order_code, customer:customers(name)')
+                .eq('id', product.order_id)
+                .single();
+
+            const customerName = (orderInfo?.customer as any)?.name || 'N/A';
+            const stepDataObj = typeof sales_step_data === 'object' ? sales_step_data : {};
+
+            fireWebhook('pickup_info.saved', {
+                order_code: orderInfo?.order_code,
+                product_code: product.product_code,
+                product_name: product.name,
+                customer_name: customerName,
+                step_data: stepDataObj,
+            });
+        }
+
+        // Record log if stage changed
+        if (stage !== undefined && oldStage !== stage) {
+            await supabaseAdmin.from('order_after_sale_stage_log').insert({
+                order_id: product.order_id,
+                entity_type: 'order_product',
+                entity_id: id,
+                from_stage: oldStage,
+                to_stage: stage,
+                created_by: userId
+            });
+        }
+
+        res.json({
+            status: 'success',
+            data: product,
+            message: 'Đã cập nhật thông tin after-sale'
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+export default router;
