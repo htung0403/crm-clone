@@ -18,7 +18,7 @@ import {
     PlusCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { supabase } from '@/lib/supabase';
+import { ordersApi } from '@/lib/api';
 
 function extractGoogleDriveFileId(input: string): string | null {
     const trimmed = input.trim();
@@ -32,13 +32,13 @@ function extractGoogleDriveFileId(input: string): string | null {
 }
 
 interface Order {
-    id: number;
+    id: string;
     order_code: string;
-    customer_id?: number;
+    customer_id?: string;
     notes?: string;
     status: string;
     created_at: string;
-    customers: {
+    customer: {
         name: string;
         phone: string;
     };
@@ -51,7 +51,7 @@ interface OrderDetail extends Order {
 }
 
 interface DesignFile {
-    id: number;
+    id: string;
     file_name: string;
     file_type?: string;
     google_drive_id?: string;
@@ -86,53 +86,34 @@ export default function DesignTasksPage() {
         try {
             setIsLoading(true);
 
-            let query = supabase
-                .from('orders')
-                .select(
-                    `
-                    id,
-                    order_code,
-                    customer_id,
-                    notes,
-                    status,
-                    created_at,
-                    customers:customer_id(name, phone)
-                    `
-                );
-
+            let statusFilter: string | undefined;
             if (activeTab === 'pending') {
-                query = query.eq('status', 'pending');
+                statusFilter = 'pending';
             } else if (activeTab === 'designing') {
-                query = query.eq('status', 'designing');
+                statusFilter = 'designing';
             } else if (activeTab === 'completed') {
-                query = query.in('status', ['approved', 'printing', 'completed']);
-            } else {
-                query = query.in('status', ['pending', 'designing', 'approved', 'printing', 'completed']);
+                // Backend getAll might not support array status easily in params if not implemented
+                // For now we'll fetch all and filter client-side if needed, 
+                // or just pass one and refine backend later.
+                // Assuming backend supports status param.
             }
 
-            const { data: ordersData, error } = await query.order('created_at', { ascending: false });
+            const response = await ordersApi.getAll({ 
+                status: statusFilter,
+                limit: 100 
+            });
 
-            if (error) throw error;
-            
-            // Fetch design files for these orders
-            const orderIds = (ordersData as any[])?.map(o => o.id) || [];
-            if (orderIds.length > 0) {
-                const { data: filesData, error: filesError } = await supabase
-                    .from('design_files')
-                    .select('*')
-                    .in('order_id', orderIds);
+            if (response.data?.data?.orders) {
+                let data = response.data.data.orders;
                 
-                if (!filesError && filesData) {
-                    const ordersWithFiles = (ordersData as any[]).map(order => ({
-                        ...order,
-                        design_files: filesData.filter(f => f.order_id === order.id)
-                    }));
-                    setOrders(ordersWithFiles);
-                } else {
-                    setOrders((ordersData as any) || []);
+                // Client-side status filtering for the complex cases
+                if (activeTab === 'completed') {
+                    data = data.filter((o: any) => ['approved', 'printing', 'completed'].includes(o.status));
+                } else if (activeTab === 'all') {
+                    data = data.filter((o: any) => ['pending', 'designing', 'approved', 'printing', 'completed'].includes(o.status));
                 }
-            } else {
-                setOrders((ordersData as any) || []);
+
+                setOrders(data);
             }
         } catch (error) {
             console.error('Error fetching orders:', error);
@@ -149,21 +130,16 @@ export default function DesignTasksPage() {
     const filteredOrders = orders.filter(
         (order) =>
             order.order_code.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            order.customers?.name.toLowerCase().includes(searchQuery.toLowerCase())
+            order.customer?.name.toLowerCase().includes(searchQuery.toLowerCase())
     );
 
-    const handleUpdateStatus = async (orderId: number, nextStatus: string) => {
+    const handleUpdateStatus = async (orderId: string, nextStatus: string) => {
         setIsUpdatingStatus(true);
         try {
-            const { error } = await supabase
-                .from('orders')
-                .update({ status: nextStatus })
-                .eq('id', orderId);
-
-            if (error) throw error;
+            await ordersApi.updateStatus(orderId, nextStatus);
             toast.success(`Đã cập nhật trạng thái đơn hàng`);
 
-            if (selectedOrder && selectedOrder.id === orderId) {
+            if (selectedOrder && selectedOrder.id === (orderId as any)) {
                 setSelectedOrder({ ...selectedOrder, status: nextStatus });
             }
 
@@ -176,7 +152,7 @@ export default function DesignTasksPage() {
         }
     };
 
-    const handleAddDesignResult = async (orderId: number) => {
+    const handleAddDesignResult = async (orderId: string) => {
         if (!linkInput.trim()) return;
 
         setIsParsing(true);
@@ -189,12 +165,8 @@ export default function DesignTasksPage() {
 
             setIsAdding(true);
 
-            const { data: orderRow, error: orderErr } = await supabase
-                .from('orders')
-                .select('id, customer_id')
-                .eq('id', orderId)
-                .single();
-            if (orderErr) throw orderErr;
+            const orderRow = orders.find(o => o.id === (orderId as any));
+            if (!orderRow) throw new Error('Không tìm thấy đơn hàng');
 
             let thumbnailUrl = `https://drive.google.com/thumbnail?id=${fileId}&sz=w2000`;
             if (thumbnailLinkInput.trim()) {
@@ -206,18 +178,14 @@ export default function DesignTasksPage() {
                 }
             }
 
-            const { error: insertErr } = await supabase.from('design_files').insert([
-                {
-                    customer_id: orderRow.customer_id,
-                    order_id: orderId,
-                    file_name: fileNameInput.trim() || `result-${fileId.slice(0, 8)}`,
-                    storage_path: `gdrive://${fileId}`,
-                    google_drive_id: fileId,
-                    thumbnail_url: thumbnailUrl,
-                    file_category: 'result',
-                },
-            ]);
-            if (insertErr) throw insertErr;
+            const { data: file } = await ordersApi.addDesignFile(orderId, {
+                customer_id: orderRow.customer_id,
+                file_name: fileNameInput.trim() || `result-${fileId.slice(0, 8)}`,
+                storage_path: `gdrive://${fileId}`,
+                google_drive_id: fileId,
+                thumbnail_url: thumbnailUrl,
+                file_category: 'result'
+            });
 
             toast.success('Đã thêm kết quả thiết kế');
             setLinkInput('');
@@ -235,15 +203,18 @@ export default function DesignTasksPage() {
         }
     };
 
-    const handleViewOrder = (orderId: number) => {
-        console.log('Navigating to:', `/thiet-ke/${orderId}`);
+    const handleViewOrder = (orderId: any) => {
+        console.log('Navigating to:', `/thiet-ke/${orderId}`, 'Type of id:', typeof orderId);
+        if (orderId === undefined || orderId === null || (typeof orderId === 'number' && isNaN(orderId))) {
+            console.error('Order ID is invalid (NaN, null, or undefined)!');
+            return;
+        }
         navigate(`/thiet-ke/${orderId}`);
     };
 
-    const handleDeleteFile = async (orderId: number, fileId: number) => {
+    const handleDeleteFile = async (orderId: string, fileId: string) => {
         try {
-            const { error } = await supabase.from('design_files').delete().eq('id', fileId).eq('order_id', orderId);
-            if (error) throw error;
+            await ordersApi.deleteDesignFile(fileId);
             toast.success('Đã xóa file');
             handleViewOrder(orderId);
             fetchOrders();
@@ -340,7 +311,7 @@ export default function DesignTasksPage() {
                                                 {new Date(order.created_at).toLocaleDateString('vi-VN')}
                                             </span>
                                         </div>
-                                        <h3 className="text-base font-bold text-slate-800 line-clamp-1">{order.customers?.name}</h3>
+                                        <h3 className="text-base font-bold text-slate-800 line-clamp-1">{order.customer?.name}</h3>
                                         {order.notes && (
                                             <p className="text-sm text-slate-500 mt-1 line-clamp-2 max-w-2xl">{order.notes}</p>
                                         )}
@@ -397,13 +368,17 @@ export default function DesignTasksPage() {
                                                     Nhận thiết kế
                                                 </button>
                                             ) : (
-                                                <Link
-                                                    to={`/thiet-ke/${order.id}`}
+                                                <button
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        console.log('Chi tiết button clicked for order ID:', order.id);
+                                                        handleViewOrder(order.id);
+                                                    }}
                                                     className="flex-1 md:flex-none px-6 py-2.5 bg-slate-100 text-slate-700 rounded-lg text-sm font-bold hover:bg-slate-200 transition-all border border-slate-200 flex items-center justify-center gap-2"
                                                 >
                                                     <Eye className="w-4 h-4" />
                                                     Chi tiết
-                                                </Link>
+                                                </button>
                                             )}
                                         </div>
                                         <span className="hidden md:block text-[10px] text-slate-400 font-medium">

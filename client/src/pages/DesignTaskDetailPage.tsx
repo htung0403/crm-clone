@@ -22,10 +22,25 @@ import {
     X,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { ordersApi } from '@/lib/api';
 import { supabase } from '@/lib/supabase';
+import { normalizeSearchText } from '@/lib/utils';
+
+function extractGoogleDriveFileId(input: string): string | null {
+    const trimmed = input.trim();
+    if (!trimmed) return null;
+    const byQuery = trimmed.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (byQuery?.[1]) return byQuery[1];
+    const byPath = trimmed.match(/\/d\/([a-zA-Z0-9_-]+)/);
+    if (byPath?.[1]) return byPath[1];
+    const byPath2 = trimmed.match(/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (byPath2?.[1]) return byPath2[1];
+    if (/^[a-zA-Z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+    return null;
+}
 
 interface DesignFile {
-    id: number;
+    id: string;
     file_name: string;
     file_type?: string;
     google_drive_id?: string;
@@ -36,13 +51,13 @@ interface DesignFile {
 }
 
 interface Order {
-    id: number;
+    id: string;
     order_code: string;
-    customer_id?: number;
+    customer_id?: string;
     notes?: string;
     status: string;
     created_at: string;
-    customers: {
+    customer: {
         name: string;
         phone: string;
     };
@@ -66,6 +81,7 @@ const statusColors: Record<string, string> = {
 };
 
 export default function DesignTaskDetailPage() {
+    console.log('Rendering DesignTaskDetailPage');
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const [order, setOrder] = useState<Order | null>(null);
@@ -81,39 +97,23 @@ export default function DesignTaskDetailPage() {
 
     const fetchOrderDetail = useCallback(async () => {
         if (!id) return;
+        
         try {
             setIsLoading(true);
-            const { data, error } = await supabase
-                .from('orders')
-                .select(`
-                    id,
-                    order_code,
-                    customer_id,
-                    notes,
-                    status,
-                    created_at,
-                    customers:customer_id(name, phone)
-                `)
-                .eq('id', id)
-                .single();
+            const response = await ordersApi.getById(id);
 
-            if (error) throw error;
-
-            const { data: filesData, error: filesError } = await supabase
-                .from('design_files')
-                .select('*')
-                .eq('order_id', id)
-                .order('created_at', { ascending: false });
-
-            if (filesError) throw filesError;
-
-            setOrder({
-                ...data,
-                design_files: filesData || [],
-            } as any);
+            if (response.data?.data?.order) {
+                setOrder(response.data.data.order as any);
+            } else {
+                setOrder(null);
+            }
         } catch (error) {
             console.error('Error fetching order detail:', error);
-            toast.error('Lỗi khi tải thông tin đơn hàng');
+            if ((error as any).response?.status === 404) {
+                setOrder(null);
+            } else {
+                toast.error('Lỗi khi tải thông tin đơn hàng');
+            }
         } finally {
             setIsLoading(false);
         }
@@ -127,12 +127,7 @@ export default function DesignTaskDetailPage() {
         if (!order) return;
         setIsUpdatingStatus(true);
         try {
-            const { error } = await supabase
-                .from('orders')
-                .update({ status: nextStatus })
-                .eq('id', order.id);
-
-            if (error) throw error;
+            await ordersApi.updateStatus(order.id, nextStatus);
             toast.success(`Đã chuyển trạng thái sang: ${statusLabels[nextStatus]}`);
             setOrder({ ...order, status: nextStatus });
         } catch (error) {
@@ -151,14 +146,14 @@ export default function DesignTaskDetailPage() {
         try {
             const fileExt = file.name.split('.').pop();
             const fileName = `${Date.now()}-${Math.random().toString(36).substring(7)}.${fileExt}`;
-            const filePath = `design-results/${order.order_code}/${fileName}`;
+            const sanitizedCode = normalizeSearchText(order.order_code).replace(/\s+/g, '-').toUpperCase();
+            const filePath = `design-results/${sanitizedCode}/${fileName}`;
 
             const { error: uploadError } = await supabase.storage
                 .from('design-tasks')
                 .upload(filePath, file);
 
             if (uploadError) {
-                // If bucket doesn't exist, this might fail. We should tell the user to create it.
                 if (uploadError.message.includes('bucket not found')) {
                     throw new Error('Bucket "design-tasks" chưa được tạo trên Supabase. Vui lòng tạo bucket này trước.');
                 }
@@ -169,18 +164,13 @@ export default function DesignTaskDetailPage() {
                 .from('design-tasks')
                 .getPublicUrl(filePath);
 
-            const { error: insertErr } = await supabase.from('design_files').insert([
-                {
-                    customer_id: order.customer_id,
-                    order_id: order.id,
-                    file_name: file.name,
-                    storage_path: filePath,
-                    thumbnail_url: publicUrl,
-                    file_category: 'result',
-                },
-            ]);
-
-            if (insertErr) throw insertErr;
+            await ordersApi.addDesignFile(order.id, {
+                customer_id: order.customer_id,
+                file_name: file.name,
+                storage_path: filePath,
+                thumbnail_url: publicUrl,
+                file_category: 'result',
+            });
 
             toast.success('Đã tải lên kết quả thiết kế');
             fetchOrderDetail();
@@ -198,17 +188,22 @@ export default function DesignTaskDetailPage() {
 
         setIsSavingLink(true);
         try {
-            const { error: insertErr } = await supabase.from('design_files').insert([
-                {
-                    customer_id: order.customer_id,
-                    order_id: order.id,
-                    file_name: fileNameInput.trim() || 'Link kết quả',
-                    storage_path: linkInput.trim(), // Storing direct URL in storage_path for links
-                    file_category: 'result',
-                },
-            ]);
+            const fileId = extractGoogleDriveFileId(linkInput);
+            if (!fileId) {
+                toast.error('Link Google Drive không hợp lệ');
+                return;
+            }
 
-            if (insertErr) throw insertErr;
+            const thumbnailUrl = `https://drive.google.com/thumbnail?id=${fileId}&sz=w2000`;
+
+            await ordersApi.addDesignFile(order.id, {
+                customer_id: order.customer_id,
+                file_name: fileNameInput.trim() || 'Link kết quả',
+                storage_path: `gdrive://${fileId}`,
+                google_drive_id: fileId,
+                thumbnail_url: thumbnailUrl,
+                file_category: 'result',
+            });
 
             toast.success('Đã lưu link kết quả');
             setLinkInput('');
@@ -234,8 +229,7 @@ export default function DesignTaskDetailPage() {
                 await supabase.storage.from('design-tasks').remove([file.storage_path]);
             }
 
-            const { error } = await supabase.from('design_files').delete().eq('id', file.id);
-            if (error) throw error;
+            await ordersApi.deleteDesignFile(file.id);
 
             toast.success('Đã xóa file');
             fetchOrderDetail();
@@ -333,7 +327,7 @@ export default function DesignTaskDetailPage() {
                                 </div>
                                 <div>
                                     <p className="text-xs text-slate-400 font-bold uppercase tracking-tighter">Họ tên</p>
-                                    <p className="text-base font-black text-slate-800">{order.customers?.name || 'N/A'}</p>
+                                    <p className="text-base font-black text-slate-800">{order.customer?.name || 'N/A'}</p>
                                 </div>
                             </div>
                             <div className="flex items-center gap-3">
@@ -342,7 +336,7 @@ export default function DesignTaskDetailPage() {
                                 </div>
                                 <div>
                                     <p className="text-xs text-slate-400 font-bold uppercase tracking-tighter">Số điện thoại</p>
-                                    <p className="text-base font-black text-slate-800">{order.customers?.phone || 'N/A'}</p>
+                                    <p className="text-base font-black text-slate-800">{order.customer?.phone || 'N/A'}</p>
                                 </div>
                             </div>
                         </div>

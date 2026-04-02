@@ -207,6 +207,19 @@ export const ordersApi = {
 
     createUpsellTicket: (id: string, data: { customer_items?: any[]; sale_items?: any[]; notes?: string }) =>
         api.post<ApiResponse<any>>(`/orders/${id}/upsell-ticket`, data),
+
+    // Design Tasks
+    addDesignFile: (orderId: string, data: {
+        file_name: string;
+        storage_path: string;
+        file_category: 'request' | 'result';
+        google_drive_id?: string;
+        thumbnail_url?: string;
+        customer_id?: string;
+    }) => api.post<ApiResponse<{ file: any }>>(`/orders/${orderId}/design-files`, data),
+
+    deleteDesignFile: (fileId: string) =>
+        api.delete<ApiResponse<null>>(`/orders/design-files/${fileId}`),
 };
 
 // Order Products API (Customer's products: shoes, bags, etc.)

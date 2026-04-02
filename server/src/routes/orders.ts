@@ -270,7 +270,8 @@ router.get('/', authenticate, async (req: AuthenticatedRequest, res, next) => {
         const { data: orders, error, count } = await query;
 
         if (error) {
-            throw new ApiError('Lỗi khi lấy danh sách đơn hàng', 500);
+            console.error('❌ Supabase error fetching orders:', error);
+            throw new ApiError('Lỗi khi lấy danh sách đơn hàng: ' + error.message, 500);
         }
 
         // Merge V2 order_products into items for each order
@@ -629,6 +630,14 @@ router.get('/:id', authenticate, async (req: AuthenticatedRequest, res, next) =>
                 (item as any).extension_request = extRequests?.find((e: any) => e.order_item_id === itemId || e.order_product_service_id === itemId) || null;
             }
         }
+        // Attach design files
+        const { data: designFiles, error: designError } = await supabaseAdmin
+            .from('design_files')
+            .select('*')
+            .eq('order_id', order.id)
+            .order('created_at', { ascending: false });
+        
+        (order as any).design_files = designFiles || [];
 
         res.json({
             status: 'success',
@@ -638,6 +647,65 @@ router.get('/:id', authenticate, async (req: AuthenticatedRequest, res, next) =>
         next(error);
     }
 });
+
+// =====================================================
+// DESIGN TASKS ENDPOINTS
+// =====================================================
+
+// Add design file or result
+router.post('/:id/design-files', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { id } = req.params;
+        const { file_name, storage_path, file_category, google_drive_id, thumbnail_url, customer_id } = req.body;
+
+        const { data, error } = await supabaseAdmin
+            .from('design_files')
+            .insert({
+                order_id: id,
+                customer_id,
+                file_name,
+                storage_path,
+                file_category,
+                google_drive_id,
+                thumbnail_url
+            })
+            .select()
+            .single();
+
+        if (error) throw new ApiError('Lỗi khi lưu file thiết kế', 500);
+
+        res.json({
+            status: 'success',
+            data: { file: data }
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Delete design file
+router.delete('/design-files/:fileId', authenticate, async (req: AuthenticatedRequest, res, next) => {
+    try {
+        const { fileId } = req.params;
+
+        const { error } = await supabaseAdmin
+            .from('design_files')
+            .delete()
+            .eq('id', fileId);
+
+        if (error) throw new ApiError('Lỗi khi xóa file thiết kế', 500);
+
+        res.json({
+            status: 'success',
+            message: 'Đã xóa file thành công'
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// Alias for updating order status specifically for design tasks if needed
+// (Currently using the generic status update endpoint)
 
 // Get Kanban logs by tab (sales | workflow | aftersale) – lịch sử chuyển trạng thái từng tab
 router.get('/:id/kanban-logs', authenticate, async (req: AuthenticatedRequest, res, next) => {

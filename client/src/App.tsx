@@ -44,7 +44,7 @@ import BinhFileHopPage from './pages/BinhFileHopPage';
 import BinhFileTuiPage from './pages/BinhFileTuiPage';
 import BinhFileGiayPage from './pages/BinhFileGiayPage';
 import DesignTasksPage from './pages/DesignTaskPage';
-import DesignTaskDetailPage from './pages/DesignTaskDetailPage';
+import DesignTaskDetailPage from './pages/DesignTaskDetailPage.tsx';
 
 // Placeholder pages for routes not yet implemented
 function PlaceholderPage({ title }: { title: string }) {
@@ -543,15 +543,15 @@ function AppContent() {
               </ProtectedRoute>
             } />
 
-            <Route path="/thiet-ke" element={
-              <ProtectedRoute allowedRoles={pagePermissions.products}>
-                <DesignTasksPage />
-              </ProtectedRoute>
-            } />
-
             <Route path="/thiet-ke/:id" element={
               <ProtectedRoute allowedRoles={pagePermissions.products}>
                 <DesignTaskDetailPage />
+              </ProtectedRoute>
+            } />
+
+            <Route path="/thiet-ke" element={
+              <ProtectedRoute allowedRoles={pagePermissions.products}>
+                <DesignTasksPage />
               </ProtectedRoute>
             } />
 
