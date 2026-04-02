@@ -11,11 +11,12 @@ import {
     Wrench,
     UserCog,
     BarChart3,
-    // Settings,
+    Printer,
     ChevronDown,
     ChevronRight,
     X,
     LogOut,
+    Box,
     // QrCode
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -103,7 +104,7 @@ const menuItems: MenuItem[] = [
             { id: 'product-list', label: 'Sản phẩm' },
             { id: 'services', label: 'Dịch vụ' },
             { id: 'packages', label: 'Gói dịch vụ' },
-            { id: 'vouchers', label: 'Thẻ/Voucher' }
+            { id: 'vouchers', label: 'Thẻ/Voucher' },
         ]
     },
     {
@@ -140,6 +141,19 @@ const menuItems: MenuItem[] = [
         icon: <BarChart3 className="h-5 w-5" />,
         roles: ['admin', 'manager', 'accountant'] // Only Manager and Accountant
     },
+    {
+        id: 'binh-file',
+        label: 'Bình File',
+        icon: <Printer className="h-5 w-5" />,
+        roles: ['admin', 'manager', 'accountant', 'sale', 'technician'],
+        children: [
+            { id: 'thiet-ke', label: 'Yêu cầu thiết kế', roles: ['admin', 'manager', 'technician'] },
+            { id: 'binh-file-hop', label: 'Bình File Hộp', roles: ['admin', 'manager'] },
+            { id: 'binh-file-tui', label: 'Bình File Túi', roles: ['admin', 'manager'] },
+            { id: 'binh-file-giay', label: 'Bình File Giấy', roles: ['admin', 'manager'] },
+        ]
+    },
+
     // {
     //     id: 'settings',
     //     label: 'Cài đặt',

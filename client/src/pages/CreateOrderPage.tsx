@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -111,6 +112,7 @@ export function CreateOrderPage() {
     const [products, setProducts] = useState<CustomerProduct[]>([]);
     const [currentProductId, setCurrentProductId] = useState<string | null>(null);
     const [notes, setNotes] = useState('');
+    const [requiresDesign, setRequiresDesign] = useState(false);
     const [discount, setDiscount] = useState(0);
     const [discountType, setDiscountType] = useState<'amount' | 'percent'>('amount');
     const [surcharges, setSurcharges] = useState<Surcharge[]>([]);
@@ -1011,7 +1013,7 @@ export function CreateOrderPage() {
         try {
             const payload = {
                 customer_id: customerId,
-                status: isEditMode ? undefined : status, // keep status if editing, or handle separately
+                status: isEditMode ? undefined : (requiresDesign ? 'pending' : status), // Use 'pending' if design is required
                 customer_items: products.map(p => {
                     const servicesPrice = p.services.reduce((ssum, s) => ssum + s.price, 0);
                     const surchargeAmount = (p.surcharges || []).reduce((ssum, s) => {
@@ -2159,12 +2161,26 @@ export function CreateOrderPage() {
                             <CardHeader className="pb-2">
                                 <CardTitle className="text-sm flex items-center gap-2">
                                     <FileText className="h-4 w-4" />
-                                    Ghi chú đơn hàng
+                                    Ghi chú & Yêu cầu
                                 </CardTitle>
                             </CardHeader>
-                            <CardContent>
+                            <CardContent className="space-y-4">
+                                <div className="flex items-center space-x-2 bg-blue-50 p-3 rounded-lg border border-blue-100">
+                                    <Checkbox 
+                                        id="requiresDesign" 
+                                        checked={requiresDesign}
+                                        onCheckedChange={(checked) => setRequiresDesign(!!checked)}
+                                    />
+                                    <label
+                                        htmlFor="requiresDesign"
+                                        className="text-sm font-medium leading-none cursor-pointer select-none flex items-center gap-2"
+                                    >
+                                        <Sparkles className="h-4 w-4 text-primary" />
+                                        Đơn hàng này cần thiết kế (Bình File)
+                                    </label>
+                                </div>
                                 <Textarea
-                                    placeholder="Nhập ghi chú cho đơn hàng..."
+                                    placeholder="Nhập ghi chú thêm cho đơn hàng..."
                                     value={notes}
                                     onChange={(e) => setNotes(e.target.value)}
                                     rows={3}

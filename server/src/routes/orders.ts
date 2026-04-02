@@ -2050,7 +2050,18 @@ router.patch('/:id/status', authenticate, async (req: AuthenticatedRequest, res,
         const { id } = req.params;
         const { status } = req.body;
 
-        const validStatuses = ['before_sale', 'in_progress', 'done', 'after_sale', 'cancelled'];
+        const validStatuses = [
+            'before_sale', 
+            'in_progress', 
+            'done', 
+            'after_sale', 
+            'cancelled',
+            'pending',     // Chờ thiết kế
+            'designing',   // Đang thiết kế
+            'approved',    // Đã duyệt thiết kế
+            'printing',     // Đang in/sản xuất
+            'completed'    // Hoàn thành thiết kế
+        ];
         if (!validStatuses.includes(status)) {
             throw new ApiError('Trạng thái không hợp lệ', 400);
         }
@@ -2081,6 +2092,7 @@ router.patch('/:id/status', authenticate, async (req: AuthenticatedRequest, res,
             .single();
 
         if (error) {
+            console.error('[UpdateStatus] Error updating order status:', error);
             throw new ApiError('Lỗi khi cập nhật đơn hàng', 500);
         }
 

@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import type { User as UserType, UserRole } from '@/types';
 import { useLeadNotifications } from '@/hooks/useLeadNotifications';
 import { useOrderNotifications } from '@/hooks/useOrderNotifications';
+import Logo from '@/assets/logo.jpg';
 
 const roleLabels: Record<UserRole, string> = {
     admin: 'Quản trị viên',
@@ -86,9 +87,7 @@ export function Header({ onMenuToggle, isMobile, currentUser, onLogout }: Header
                 {/* Left section - Logo & Search */}
                 <div className="flex items-center gap-4">
                     <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-blue-600 text-white font-bold text-lg">
-                            C
-                        </div>
+                        <img src={Logo} alt="CRMPro Logo" className="h-9 w-9 rounded-lg object-cover" />
                         <span className="hidden font-semibold text-lg text-foreground sm:block">
                             CRM<span className="text-primary">Pro</span>
                         </span>

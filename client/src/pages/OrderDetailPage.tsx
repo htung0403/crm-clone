@@ -640,6 +640,7 @@ export function OrderDetailPage() {
                     productStatusSummary={productStatusSummary}
                     onShowPrintDialog={() => setShowPrintDialog(true)}
                     onShowPaymentDialog={() => setShowPaymentDialog(true)}
+                    onSendToDesign={() => updateOrderStatus(order.id, 'pending')}
                 />
 
                 <SalesTab

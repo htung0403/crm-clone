@@ -40,6 +40,11 @@ import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
 import type { UserRole, User } from '@/types';
 import { Toaster } from 'sonner';
+import BinhFileHopPage from './pages/BinhFileHopPage';
+import BinhFileTuiPage from './pages/BinhFileTuiPage';
+import BinhFileGiayPage from './pages/BinhFileGiayPage';
+import DesignTasksPage from './pages/DesignTaskPage';
+import DesignTaskDetailPage from './pages/DesignTaskDetailPage';
 
 // Placeholder pages for routes not yet implemented
 function PlaceholderPage({ title }: { title: string }) {
@@ -519,6 +524,36 @@ function AppContent() {
                 <PlaceholderPage title="Cài đặt" />
               </ProtectedRoute>
             } /> */}
+
+            <Route path="/binh-file-hop" element={
+              <ProtectedRoute allowedRoles={pagePermissions.products}>
+                <BinhFileHopPage />
+              </ProtectedRoute>
+            } />
+
+            <Route path="/binh-file-tui" element={
+              <ProtectedRoute allowedRoles={pagePermissions.products}>
+                <BinhFileTuiPage />
+              </ProtectedRoute>
+            } />
+
+            <Route path="/binh-file-giay" element={
+              <ProtectedRoute allowedRoles={pagePermissions.products}>
+                <BinhFileGiayPage />
+              </ProtectedRoute>
+            } />
+
+            <Route path="/thiet-ke" element={
+              <ProtectedRoute allowedRoles={pagePermissions.products}>
+                <DesignTasksPage />
+              </ProtectedRoute>
+            } />
+
+            <Route path="/thiet-ke/:id" element={
+              <ProtectedRoute allowedRoles={pagePermissions.products}>
+                <DesignTaskDetailPage />
+              </ProtectedRoute>
+            } />
 
             {/* Default redirect */}
             <Route path="/" element={<Navigate to="/dashboard" replace />} />

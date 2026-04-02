@@ -27,9 +27,10 @@ interface DetailTabProps {
     productStatusSummary: any;
     onShowPrintDialog: () => void;
     onShowPaymentDialog: () => void;
+    onSendToDesign?: () => void;
 }
 
-export function DetailTab({ order, productStatusSummary, onShowPrintDialog, onShowPaymentDialog }: DetailTabProps) {
+export function DetailTab({ order, productStatusSummary, onShowPrintDialog, onShowPaymentDialog, onSendToDesign }: DetailTabProps) {
     const navigate = useNavigate();
     const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
 
@@ -545,6 +546,16 @@ export function DetailTab({ order, productStatusSummary, onShowPrintDialog, onSh
                                 >
                                     <CreditCard className="h-4 w-4 mr-2" />
                                     Thanh toán ngay
+                                </Button>
+                            )}
+                            {onSendToDesign && order.status !== 'pending' && order.status !== 'designing' && order.status !== 'approved' && order.status !== 'after_sale' && (
+                                <Button
+                                    variant="outline"
+                                    className="w-full justify-start text-blue-600 border-blue-200 hover:bg-blue-50"
+                                    onClick={onSendToDesign}
+                                >
+                                    <Sparkles className="h-4 w-4 mr-2" />
+                                    Gửi yêu cầu thiết kế
                                 </Button>
                             )}
                         </CardContent>
